@@ -176,6 +176,8 @@
     const TARGET_MODEL_SIZE = 1.00;
     const MODEL_HEIGHT_OFFSET = 0.03;
     // 콘텐츠 urls
+    const SHOW_VIDEO = false;
+    const IMAGE_WIDTH = 4; // 마커 가로 길이 기준
     const VIDEO_FILE = "./background.mp4";
     const IMAGE_FILE = "./background.jpg";
     const MODEL_FILE = "./model.glb";
@@ -458,10 +460,7 @@
 
       const ratio = mediaHeight / mediaWidth;
 
-      const geometry = new THREE.PlaneGeometry(
-        1,
-        ratio
-      );
+      const geometry = new THREE.PlaneGeometry(IMAGE_WIDTH, IMAGE_WIDTH * ratio);
 
       const material = new THREE.MeshBasicMaterial({
         map: texture,
@@ -665,8 +664,8 @@
 
     }
 
-    // 영상과 이미지를 동시에 표시
-    loadBackgroundVideo();
+    // 영상이 꺼져 있으면 다운로드, 재생바, 소리 버튼도 시작하지 않습니다.
+    if (SHOW_VIDEO) loadBackgroundVideo();
     loadBackgroundImage();
 
     // 소리 켜기 / 끄기
