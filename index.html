@@ -198,10 +198,10 @@
       if (!mixer) return;
       mixer.update(dt);
       if (walkRoot && walkOrigin) {
-        // Keep the C4D walk cycle in place while preserving the vertical bob
-        // and keeping the user's own marker-relative drag gesture independent.
-        walkRoot.position.x = walkOrigin.x;
-        walkRoot.position.z = walkOrigin.z;
+        // Preserve some forward motion without leaving the marker area.
+        const travel = 0.32;
+        walkRoot.position.x = THREE.MathUtils.lerp(walkOrigin.x, walkRoot.position.x, travel);
+        walkRoot.position.z = THREE.MathUtils.lerp(walkOrigin.z, walkRoot.position.z, travel);
       }
     }
     let modelState = "나방 불러오는 중";
@@ -771,7 +771,7 @@
 
         modelMoveGroup.add(orientationGroup);
         model.traverse(o => { if (o.isSkinnedMesh) o.frustumCulled = false; });
-        modelState = "나방 로딩 완료"; updateStatus();
+        modelState = mixer ? "나방 모션 재생 중" : "나방 로딩 완료 · 모션 없음"; updateStatus();
 
       },
 
