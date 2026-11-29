@@ -14,7 +14,7 @@
     }
   }
   </script>
-/*- CSS -*/
+<!-- CSS -->
   <style>
     * {
       box-sizing: border-box;
@@ -190,6 +190,22 @@
     const VIDEO_BAR_OFFSET = 0.05;       // 영상과 바 중심까지 거리
 
     let modelRoot = null;
+    let mixer = null;
+    let walkRoot = null;
+    let walkOrigin = null;
+
+    function advanceWalk(dt) {
+      if (!mixer) return;
+      mixer.update(dt);
+      if (walkRoot && walkOrigin) {
+        // Keep the C4D walk cycle in place while preserving the vertical bob
+        // and keeping the user's own marker-relative drag gesture independent.
+        walkRoot.position.x = walkOrigin.x;
+        walkRoot.position.z = walkOrigin.z;
+      }
+    }
+    let modelState = "나방 불러오는 중";
+    const clock = new THREE.Clock();
     let initialFitScale = 1;
 
     let video = null;
@@ -222,7 +238,7 @@
       if (!started) {
         status.textContent = "카메라 대기 중";
       } else if (targetVisible) {
-        status.textContent = "마커 인식 완료";
+        status.textContent = "마커 인식 완료 · " + modelState;
       } else {
         status.textContent = "마커를 카메라에 비춰주세요";
       }
@@ -702,7 +718,16 @@
 
         const model = gltf.scene;
 
-        const box = new THREE.Box3().setFromObject(model);
+        walkRoot = model.getObjectByName("Thorax_null");
+        if (gltf.animations.length) {
+          mixer = new THREE.AnimationMixer(model);
+          mixer.clipAction(gltf.animations[0]).play();
+          mixer.update(0);
+          if (walkRoot) walkOrigin = walkRoot.position.clone();
+        }
+        // Evaluate every bone before measuring the skinned vertices.
+        model.updateMatrixWorld(true);
+        const box = new THREE.Box3().setFromObject(model, true);
 
         const size = new THREE.Vector3();
         const center = new THREE.Vector3();
@@ -717,7 +742,7 @@
         );
 
         if (!Number.isFinite(maxDimension) || maxDimension <= 0) {
-          console.log("모델 크기 계산 오류");
+          modelState = "나방 크기 계산 실패"; updateStatus();
           return;
         }
 
@@ -745,13 +770,15 @@
         orientationGroup.add(modelRoot);
 
         modelMoveGroup.add(orientationGroup);
+        model.traverse(o => { if (o.isSkinnedMesh) o.frustumCulled = false; });
+        modelState = "나방 로딩 완료"; updateStatus();
 
       },
 
       undefined,
 
       (error) => {
-        console.log("GLB 없음 또는 로딩 실패");
+        modelState = "나방 파일 로딩 실패"; updateStatus(); console.error(error);
       }
 
     );
@@ -809,6 +836,8 @@
         starting = false;
 
         renderer.setAnimationLoop(() => {
+          const dt = Math.min(clock.getDelta(), 0.1);
+          if (targetVisible) advanceWalk(dt);
           updateVideoBar();
           renderer.render(scene, camera);
         });
