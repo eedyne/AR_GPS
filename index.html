@@ -124,6 +124,7 @@
   <button id="soundButton">소리 켜기</button>
 
   <div id="controls">
+    <button id="speedToggle" type="button" aria-label="나방 걷기 속도 전환">속도 2×</button>
     <button id="groundToggle" aria-controls="groundPanel" aria-expanded="false">바닥 높이</button>
     <button id="reset">초기화</button>
   </div>
@@ -154,7 +155,7 @@
     // 설정 제일중요!!!!!!!
     const cfg = {
       modelFile: "./model.glb",  // 모델 변경시 여기!
-      imageFile: "../AR_class/background.jpg", // 기존 QR 프로젝트의 공개 배경 이미지
+      imageFile: null, // GPS 버전은 카메라 배경만 표시
       videoFile: null, // 영상 파일을 올리면 "./background.mp4"로 변경
 
       modelSize: 3.0,       // 모델의 가장 긴 변을 이 길이(m)로 자동 맞춤 (마커 버전과 같은 방식)
@@ -178,6 +179,12 @@
     let objects = [];
     const active = new Map();   // id -> 화면에 올라간 오브젝트 정보
     let user = null;            // LocAR 가 채택한 위치
+    let walkSpeed = 2;
+    const speedToggle = document.getElementById("speedToggle");
+    speedToggle.addEventListener("click", () => {
+      walkSpeed = walkSpeed === 2 ? 1 : 2;
+      speedToggle.textContent = "속도 " + walkSpeed + "×";
+    });
     let groundOffset = 0;
     const groundToggle = document.getElementById("groundToggle");
     const groundPanel = document.getElementById("groundPanel");
@@ -538,7 +545,8 @@
         () => { entry.fail.model = true; if (!entry.disposed) renderStatus(); }
       );
 
-      // 이미지 패널
+      // 이미지가 설정된 경우에만 패널을 추가한다.
+      if (!cfg.imageFile) return;
       textureLoader.load(
         cfg.imageFile,
         (texture) => {
@@ -653,7 +661,7 @@
           lastFrame = now;
           camera.getWorldPosition(camWorld);
           active.forEach((e) => {
-            for (const w of e.walkers) tickWalker(w, dt);
+            for (const w of e.walkers) tickWalker(w, dt * walkSpeed);
             e.root.getWorldPosition(objWorld);
             e.panels.rotation.y = Math.atan2(camWorld.x - objWorld.x, camWorld.z - objWorld.z);
             e.root.updateMatrixWorld(true);
