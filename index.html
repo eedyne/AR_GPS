@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
-  <title>공원 AR</title>
+  <title>누에나방 산책 · GPS AR</title>
 
   <script type="importmap">
   {
@@ -85,6 +85,24 @@
       gap: 12px;
     }
 
+    #groundPanel {
+      position: fixed;
+      z-index: 2000;
+      bottom: calc(74px + env(safe-area-inset-bottom, 0px));
+      left: 50%;
+      transform: translateX(-50%);
+      width: min(310px, calc(100% - 32px));
+      padding: 12px 16px;
+      border-radius: 14px;
+      background: #222e;
+      color: white;
+      font-size: 14px;
+    }
+
+    #groundPanel input { width: 100%; margin: 8px 0 0; }
+    #groundPanel output { float: right; }
+    #controls { bottom: calc(25px + env(safe-area-inset-bottom, 0px)); }
+
     #controls button {
       padding: 10px 16px;
       border: 0;
@@ -106,13 +124,22 @@
   <button id="soundButton">소리 켜기</button>
 
   <div id="controls">
+    <button id="groundToggle" aria-controls="groundPanel" aria-expanded="false">바닥 높이</button>
     <button id="reset">초기화</button>
+  </div>
+
+  <div id="groundPanel" hidden>
+    <label for="groundOffset">나방 높이</label>
+    <output id="groundValue" for="groundOffset">0 cm</output>
+    <input id="groundOffset" type="range" min="-150" max="150" step="5" value="0">
   </div>
 
   <script type="module">
 
     import * as THREE from "three";
     import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+    import { clone as cloneRig } from "three/addons/utils/SkeletonUtils.js";
+    import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
     import * as LocAR from "locar";
 
     const status = document.getElementById("status");
@@ -127,12 +154,12 @@
     // 설정 제일중요!!!!!!!
     const cfg = {
       modelFile: "./model.glb",  // 모델 변경시 여기!
-      imageFile: "./background.jpg", // 이미지 변경시 여기!
-      videoFile: "./background.mp4", // 영상 변경시 여기!!!
+      imageFile: "../AR_class/background.jpg", // 기존 QR 프로젝트의 공개 배경 이미지
+      videoFile: null, // 영상 파일을 올리면 "./background.mp4"로 변경
 
       modelSize: 3.0,       // 모델의 가장 긴 변을 이 길이(m)로 자동 맞춤 (마커 버전과 같은 방식)
       eyeHeight: 1.4,       // 폰을 든 높이(m) 사람의 시선값!!! 
-      lift: 0.8,            // 바닥에서 오브젝트를 띄우는 높이(m). 0 이면 바닥에 닿는다!!! 피하자!!! 파묻힐 수 있음!
+      lift: 0.05,            // 바닥에서 오브젝트를 띄우는 높이(m). 0 이면 바닥에 닿는다!!! 피하자!!! 파묻힐 수 있음!
 
       panelWidth: 3.0,      // 이미지/영상 가로 길이(m)
       panelGap: 0.15,       // 영상과 이미지 사이 간격(m)
@@ -151,6 +178,20 @@
     let objects = [];
     const active = new Map();   // id -> 화면에 올라간 오브젝트 정보
     let user = null;            // LocAR 가 채택한 위치
+    let groundOffset = 0;
+    const groundToggle = document.getElementById("groundToggle");
+    const groundPanel = document.getElementById("groundPanel");
+    const groundValue = document.getElementById("groundValue");
+    groundToggle.addEventListener("click", () => {
+      groundPanel.hidden = !groundPanel.hidden;
+      groundToggle.setAttribute("aria-expanded", String(!groundPanel.hidden));
+    });
+    document.getElementById("groundOffset").addEventListener("input", e => {
+      const cm = Number(e.target.value);
+      groundOffset = cm / 100;
+      groundValue.textContent = (cm > 0 ? "+" : "") + cm + " cm";
+      active.forEach(entry => entry.content.position.y = -cfg.eyeHeight + groundOffset);
+    });
     let rawAccuracy = null;     // 필터 전 GPS 오차 (화면 표시용)
     let started = false;
     let starting = false;
@@ -180,18 +221,123 @@
     }
 
     function disposeObject(root) {
-      root.traverse((child) => {
-        if (child.geometry) child.geometry.dispose();
-        if (child.material) {
-          const mats = Array.isArray(child.material) ? child.material : [child.material];
-          mats.forEach((m) => {
-            Object.keys(m).forEach((k) => {
-              if (m[k] && m[k].isTexture) m[k].dispose();
-            });
-            m.dispose();
-          });
+      const resources = new Set();
+      root.traverse(n => {
+        if (n.geometry) resources.add(n.geometry);
+        if (n.skeleton) resources.add(n.skeleton);
+        for (const m of [].concat(n.material || [])) {
+          resources.add(m);
+          Object.values(m).forEach(t => { if (t?.isTexture) resources.add(t); });
         }
       });
+      resources.forEach(r => r.dispose());
+    }
+
+    // 몸 중심의 Z 이동은 경로에 한 번만 적용한다. 좌우 흔들림과 Y의 들썩임은 클립에 남긴다.
+    const routes = [
+      // 궤도의 중심 X/Z(m), 반지름(m), 시작 각도, 회전 방향, 시작 모션 비율
+      [-2.1, 0, 2.1, 0, 1, 0],
+      [-8.2, -5.4, 2.2, 0.8, -1, 0.17],
+      [4.3, -5.6, 2.35, 2.4, 1, 0.37],
+      [-8.3, 5.4, 1.95, 3.7, 1, 0.58],
+      [4.3, 5.7, 2.15, 5.1, -1, 0.81]
+    ];
+
+    // 이 GLB의 작은 스킨 조각들을 같은 재질끼리 묶는다. 각 조각의 원래 역바인드
+    // 행렬과 가중치는 유지한다. 구조가 다른 GLB에서는 원래 메시를 그대로 사용한다.
+    function batchMothMeshes(scene, clip) {
+      const parts = [], identity = new THREE.Matrix4();
+      scene.traverse(n => { if (n.isSkinnedMesh) parts.push(n); });
+      if (!parts.length || !parts.every(n => n.bindMode === "attached" &&
+          n.bindMatrix.equals(identity) && !Array.isArray(n.material) &&
+          !n.children.length && n.geometry.groups.length === 0 &&
+          !Object.keys(n.geometry.morphAttributes).length &&
+          n.geometry.getAttribute("skinIndex")?.array instanceof Uint16Array &&
+          !clip.tracks.some(t => t.name.split(".")[0] === n.name))) return;
+      const groups = new Map(), merged = [];
+      for (const n of parts) {
+        if (!groups.has(n.material)) groups.set(n.material, []);
+        groups.get(n.material).push(n);
+      }
+      for (const [material, nodes] of groups) {
+        const lookup = new Map(), bones = [], inverses = [], geometries = [];
+        for (const n of nodes) {
+          const indices = n.skeleton.bones.map((b, i) => {
+            const inv = n.skeleton.boneInverses[i], key = b.uuid + ":" + inv.elements.join(",");
+            if (!lookup.has(key)) {
+              lookup.set(key, bones.length); bones.push(b); inverses.push(inv);
+            }
+            return lookup.get(key);
+          });
+          const geo = n.geometry.clone(), skin = geo.getAttribute("skinIndex");
+          for (let i = 0; i < skin.array.length; i++) skin.array[i] = indices[skin.array[i]];
+          geometries.push(geo);
+        }
+        const combined = mergeGeometries(geometries);
+        geometries.forEach(g => g.dispose());
+        if (!combined) { merged.forEach(m => { m.geometry.dispose(); m.skeleton.dispose(); }); return; }
+        const m = new THREE.SkinnedMesh(combined, material);
+        m.bind(new THREE.Skeleton(bones, inverses), identity);
+        merged.push(m);
+      }
+      for (const n of parts) { n.removeFromParent(); n.geometry.dispose(); n.skeleton.dispose(); }
+      scene.add(...merged);
+    }
+
+    function placeWalker(w) {
+      const [cx, cz, r, start, dir] = w.route;
+      const theta = start + dir * w.distance / r;
+      w.carrier.position.set(cx + r * Math.cos(theta), w.lift, cz + r * Math.sin(theta));
+      // 모델의 머리는 로컬 -Z를 향한다. 원의 접선 방향으로 머리를 돌린다.
+      w.carrier.rotation.y = Math.atan2(dir * Math.sin(theta), -dir * Math.cos(theta));
+    }
+
+    function buildWalkers(entry, gltf) {
+      const clip = gltf.animations.find(c => c.tracks.some(t => t.name === "Thorax_null.position"));
+      if (!clip) throw new Error("Thorax_null 보행 트랙이 없습니다");
+      const walk = clip.clone(), forward = clip.tracks.find(t => t.name === "Thorax_null.position");
+      const poseTrack = walk.tracks.find(t => t.name === forward.name);
+      if (forward.getValueSize() !== 3 || !(clip.duration > 0)) throw new Error("보행 트랙 형식 오류");
+      const startZ = forward.values[2], endZ = forward.values[forward.values.length - 1];
+      for (let i = 2; i < poseTrack.values.length; i += 3) poseTrack.values[i] = startZ;
+
+      const source = gltf.scene;
+      batchMothMeshes(source, clip);
+      source.traverse(n => { if (n.isSkinnedMesh) n.frustumCulled = false; });
+      const rigs = [source, ...routes.slice(1).map(() => cloneRig(source))];
+      let scale, center, floor;
+      for (const [i, rig] of rigs.entries()) {
+        const mixer = new THREE.AnimationMixer(rig), action = mixer.clipAction(walk).play();
+        mixer.update(0);
+        if (i === 0) {
+          rig.updateMatrixWorld(true);
+          const box = new THREE.Box3().setFromObject(rig, true);
+          const size = box.getSize(new THREE.Vector3()), span = Math.max(size.x, size.y, size.z);
+          if (!(span > 0 && Number.isFinite(span))) throw new Error("나방 크기 측정 실패");
+          scale = entry.o.modelSize / span;
+          floor = box.min.y; center = box.getCenter(new THREE.Vector3());
+        }
+        const carrier = new THREE.Group(), origin = new THREE.Group();
+        origin.position.set(-center.x, -floor, -center.z);
+        origin.add(rig); carrier.scale.setScalar(scale); carrier.add(origin);
+        entry.content.add(carrier);
+        action.time = routes[i][5] * walk.duration;
+        mixer.update(0);
+        const sample = forward.createInterpolant();
+        const w = { carrier, rig, mixer, action, sample, scale, lift: entry.o.lift,
+                    route: routes[i], distance: 0, loopDistance: startZ - endZ, wraps: 0,
+                    prevZ: sample.evaluate(action.time)[2] };
+        mixer.addEventListener("loop", e => { if (e.action === action) w.wraps += e.loopDelta; });
+        placeWalker(w); entry.walkers.push(w);
+      }
+    }
+
+    function tickWalker(w, dt) {
+      w.mixer.update(dt);
+      const z = w.sample.evaluate(w.action.time)[2];
+      w.distance += (w.prevZ - z + w.wraps * w.loopDistance) * w.scale;
+      w.prevZ = z; w.wraps = 0;
+      placeWalker(w);
     }
 
     // 상단 상태 표시
@@ -211,11 +357,11 @@
       });
       if (nearest) parts.push("오브젝트 " + nearest.d.toFixed(1) + "m");
 
-      let missing = 0;
-      active.forEach((e) => {
-        if (e.fail.model || e.fail.image) missing++;
-      });
-      parts.push("표시 " + active.size + "/" + objects.length + (missing ? " 파일 없음" : ""));
+      const entries = [...active.values()];
+      parts.push("나방 " + entries.reduce((s, e) => s + e.walkers.length, 0) + "/" + routes.length);
+      if (entries.some(e => e.fail.model)) parts.push("나방 로딩 오류");
+      else if (entries.some(e => !e.hasModel)) parts.push("불러오는 중");
+      if (entries.some(e => e.fail.image)) parts.push("이미지 없음");
 
       status.textContent = parts.join(" · ");
     }
@@ -319,6 +465,7 @@
     });
 
     function updateVideoTarget() {
+      if (!cfg.videoFile) return;
       let best = null;
       active.forEach((e) => {
         if (e.o.d <= cfg.videoRadius && !e.fail.video && (!best || e.o.d < best.o.d)) best = e;
@@ -352,14 +499,14 @@
     function addEntry(o) {
       const root = new THREE.Group();      
       const content = new THREE.Group();   
-      content.position.y = -cfg.eyeHeight;
+      content.position.y = -cfg.eyeHeight + groundOffset;
       root.add(content);
 
       const panels = new THREE.Group();   
       content.add(panels);
 
       const entry = {
-        o, root, content, panels,
+        o, root, content, panels, walkers: [],
         imagePlane: null, imgH: 0,
         videoPlane: null, videoH: 0,
         hasModel: false,                   
@@ -377,32 +524,18 @@
         (gltf) => {
           if (entry.disposed) { disposeObject(gltf.scene); return; }
 
-          const model = gltf.scene;
-          const box = new THREE.Box3().setFromObject(model);
-          const size = new THREE.Vector3();
-          const center = new THREE.Vector3();
-          box.getSize(size);
-          box.getCenter(center);
-
-          const maxDimension = Math.max(size.x, size.y, size.z);
-          if (!Number.isFinite(maxDimension) || maxDimension <= 0) {
+          try {
+            buildWalkers(entry, gltf);
+            entry.hasModel = true;
+            layoutPanels(entry);
+          } catch (err) {
+            console.error("나방 모션 준비 오류:", err);
             entry.fail.model = true;
-            return;
           }
-
-          model.position.set(-center.x, -box.min.y, -center.z);
-
-          const fit = new THREE.Group();
-          fit.scale.setScalar(o.modelSize / maxDimension);
-          fit.position.y = o.lift;
-          fit.add(model);
-          content.add(fit);
-
-          entry.hasModel = true;
-          layoutPanels(entry);
+          renderStatus();
         },
         undefined,
-        () => { entry.fail.model = true; }
+        () => { entry.fail.model = true; if (!entry.disposed) renderStatus(); }
       );
 
       // 이미지 패널
@@ -426,7 +559,7 @@
           layoutPanels(entry);
         },
         undefined,
-        () => { entry.fail.image = true; }
+        () => { entry.fail.image = true; if (!entry.disposed) renderStatus(); }
       );
     }
 
@@ -437,7 +570,9 @@
       e.disposed = true;
       if (videoState.id === id) clearVideo();
 
-      app.scene.remove(e.root);
+      for (const w of e.walkers) { w.mixer.stopAllAction(); w.mixer.uncacheRoot(w.rig); }
+      e.walkers.length = 0;
+      e.root.removeFromParent();
       disposeObject(e.root);
       active.delete(id);
     }
@@ -510,11 +645,18 @@
         app.scene.add(directionalLight);
 
         // 이미지/영상이 사용자 쪽을 바라보게 회전
+        let lastFrame = null;
+        document.addEventListener("visibilitychange", () => { lastFrame = null; });
         app.scene.onBeforeRender = (renderer, scene, camera) => {
+          const now = performance.now();
+          const dt = lastFrame === null || document.hidden ? 0 : Math.min((now - lastFrame) / 1000, 0.2);
+          lastFrame = now;
           camera.getWorldPosition(camWorld);
           active.forEach((e) => {
+            for (const w of e.walkers) tickWalker(w, dt);
             e.root.getWorldPosition(objWorld);
             e.panels.rotation.y = Math.atan2(camWorld.x - objWorld.x, camWorld.z - objWorld.z);
+            e.root.updateMatrixWorld(true);
           });
         };
 
